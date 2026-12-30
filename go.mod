@@ -1,4 +1,4 @@
-module changeme
+module torrento
 
 go 1.26.0
 

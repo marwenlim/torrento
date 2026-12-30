@@ -1,0 +1,85 @@
+/* Light / pastel theme tokens (FR-009).
+   Shared by all UI stories. Applied at :root so every component inherits. */
+
+:root {
+  /* Backgrounds */
+  --bg-primary: #fafafa;
+  --bg-secondary: #f0f4ff;
+  --bg-surface: #ffffff;
+  --bg-row-alt: #f8f9fc;
+
+  /* Text */
+  --text-primary: #1a1a2e;
+  --text-secondary: #5a5a7a;
+  --text-muted: #8888a8;
+
+  /* Status badge pastels */
+  --status-queued-bg: #e8f5e9;
+  --status-queued-text: #2e7d32;
+  --status-downloading-bg: #e3f2fd;
+  --status-downloading-text: #1565c0;
+  --status-paused-bg: #fff3e0;
+  --status-paused-text: #e65100;
+  --status-failed-bg: #fce4ec;
+  --status-failed-text: #c62828;
+  --status-finished-bg: #f3e5f5;
+  --status-finished-text: #6a1b9a;
+
+  /* Accent / interactive */
+  --accent: #7c6cff;
+  --accent-hover: #6a5bef;
+  --accent-light: #ede7ff;
+
+  /* Borders / shadows */
+  --border: #e2e2ee;
+  --shadow-sm: 0 1px 3px rgba(26, 26, 46, 0.06);
+  --shadow-md: 0 4px 12px rgba(26, 26, 46, 0.08);
+
+  /* Progress bar */
+  --progress-track: #e8e8f0;
+  --progress-fill: #7c6cff;
+
+  /* Radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+
+  /* Spacing */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Disable native drag on non-interactive areas; controls opt out */
+body {
+  --wails-draggable: drag;
+}
+
+button,
+input,
+select,
+a,
+[role="button"] {
+  --wails-draggable: no-drag;
+}

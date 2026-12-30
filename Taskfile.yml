@@ -68,3 +68,11 @@ tasks:
     summary: Builds and runs the Docker image
     cmds:
       - task: common:run:docker
+
+  lint:
+    summary: Runs all mechanical quality gates (gofmt, go vet, svelte-check, tsc)
+    cmds:
+      - gofmt -l .
+      - go vet ./...
+      - npm run check --prefix frontend
+      - npx --prefix frontend tsc --noEmit --project frontend/tsconfig.json

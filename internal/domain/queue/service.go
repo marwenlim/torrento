@@ -1,0 +1,185 @@
+package queue
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+// DownloadQueue is an in-session ordered collection of QueueItems.
+// Finished, Paused, and Failed items are retained (FR-004).
+type DownloadQueue struct {
+	mu     sync.Mutex
+	items  []QueueItem
+	nextID int
+}
+
+// NewDownloadQueue creates an empty queue.
+func NewDownloadQueue() *DownloadQueue {
+	return &DownloadQueue{
+		items:  nil,
+		nextID: 1,
+	}
+}
+
+// AddError represents a structured error from the AddTorrent use case.
+type AddError struct {
+	// Code is "duplicate" or "unreadable".
+	Code string
+	// Message is a user-facing description.
+	Message string
+}
+
+func (e *AddError) Error() string { return e.Message }
+
+// IsDuplicate reports whether the error is a duplicate infoHash rejection.
+func (e *AddError) IsDuplicate() bool { return e.Code == "duplicate" }
+
+// IsUnreadable reports whether the error is an unreadable/invalid file rejection.
+func (e *AddError) IsUnreadable() bool { return e.Code == "unreadable" }
+
+// List returns a copy of all items in the queue.
+func (q *DownloadQueue) List() []QueueItem {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]QueueItem, len(q.items))
+	copy(out, q.items)
+	return out
+}
+
+// AddTorrent adds a new item to the queue. It checks for duplicates by infoHash.
+// Returns the newly added item, or an *AddError for duplicate/unreadable cases.
+func (q *DownloadQueue) AddTorrent(infoHash, name, sourcePath string, totalBytes int64) (*QueueItem, error) {
+	if infoHash == "" || name == "" || totalBytes <= 0 {
+		return nil, &AddError{Code: "unreadable", Message: "The selected file could not be read as a valid torrent."}
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	// Duplicate check by infoHash (FR-011).
+	for i := range q.items {
+		if q.items[i].InfoHash == infoHash {
+			return nil, &AddError{Code: "duplicate", Message: "This torrent is already in the queue."}
+		}
+	}
+
+	item := QueueItem{
+		ID:              fmt.Sprintf("item-%d", q.nextID),
+		InfoHash:        infoHash,
+		Name:            name,
+		SourcePath:      sourcePath,
+		Status:          StatusQueued,
+		DownloadedBytes: 0,
+		TotalBytes:      totalBytes,
+		CreatedAt:       time.Now(),
+	}
+	q.nextID++
+	q.items = append(q.items, item)
+	return &q.items[len(q.items)-1], nil
+}
+
+// Pause transitions a Downloading item to Paused, retaining progress (FR-013).
+func (q *DownloadQueue) Pause(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusDownloading {
+		return fmt.Errorf("queue: cannot pause item in %s state", item.Status)
+	}
+	item.Status = StatusPaused
+	return nil
+}
+
+// Resume transitions a Paused item back to Downloading (FR-013).
+func (q *DownloadQueue) Resume(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusPaused {
+		return fmt.Errorf("queue: cannot resume item in %s state", item.Status)
+	}
+	item.Status = StatusDownloading
+	return nil
+}
+
+// Retry transitions a Failed item to Queued (FR-014).
+func (q *DownloadQueue) Retry(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusFailed {
+		return fmt.Errorf("queue: cannot retry item in %s state", item.Status)
+	}
+	item.Status = StatusQueued
+	return nil
+}
+
+// UpdateProgress sets the downloaded bytes for an item. If it reaches 100%,
+// the status transitions to Finished (FR-004).
+func (q *DownloadQueue) UpdateProgress(id string, downloadedBytes int64) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusDownloading {
+		return fmt.Errorf("queue: cannot update progress for item in %s state", item.Status)
+	}
+	item.DownloadedBytes = downloadedBytes
+	if item.DownloadedBytes >= item.TotalBytes {
+		item.DownloadedBytes = item.TotalBytes
+		item.Status = StatusFinished
+	}
+	return nil
+}
+
+// SetFailed transitions a Downloading item to Failed, retaining progress.
+func (q *DownloadQueue) SetFailed(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusDownloading {
+		return fmt.Errorf("queue: cannot fail item in %s state", item.Status)
+	}
+	item.Status = StatusFailed
+	return nil
+}
+
+// StartDownload transitions a Queued item to Downloading.
+func (q *DownloadQueue) StartDownload(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item, found := q.findItem(id)
+	if !found {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	if item.Status != StatusQueued {
+		return fmt.Errorf("queue: cannot start download for item in %s state", item.Status)
+	}
+	item.Status = StatusDownloading
+	return nil
+}
+
+// findItem returns a pointer to the item in the slice (not a copy).
+func (q *DownloadQueue) findItem(id string) (*QueueItem, bool) {
+	for i := range q.items {
+		if q.items[i].ID == id {
+			return &q.items[i], true
+		}
+	}
+	return nil, false
+}
