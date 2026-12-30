@@ -4,18 +4,25 @@
     List,
     GetDownloadFolder,
     ChooseDownloadFolder,
+    Remove,
+    RemoveBatch,
     onQueueUpdate,
+    onQueueRemoved,
     type QueueItem,
     type QueueUpdatePayload,
+    type QueueRemovedPayload,
   } from "../lib/wails/index.js";
   import type { Status } from "../../bindings/torrento/internal/domain/queue/models.js";
   import QueueList from "../components/QueueList.svelte";
   import AddTorrentButton from "../components/AddTorrentButton.svelte";
+  import ConfirmDeleteDialog from "../components/ConfirmDeleteDialog.svelte";
 
   let items = $state<QueueItem[]>([]);
   let toast = $state({ visible: false, message: "" });
   let downloadFolder = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let deleteDialog = $state({ open: false, ids: [] as string[] });
+  let selection = $state<Set<string>>(new Set());
 
   function showToast(message: string): void {
     toast = { visible: true, message };
@@ -43,9 +50,16 @@
     );
   });
 
+  // Subscribe to queue:removed events to remove items from the local list.
+  const unsubscribeRemoved = onQueueRemoved((data: QueueRemovedPayload) => {
+    const removedSet = new Set(data.ids);
+    items = items.filter((i) => !removedSet.has(i.ID));
+  });
+
   // Clean up.
   onDestroy(() => {
     unsubscribe();
+    unsubscribeRemoved();
     clearTimeout(toastTimer);
   });
 
@@ -67,12 +81,67 @@
       console.error("Failed to choose folder", e);
     }
   }
+
+  // Handle delete request from a row's trash-bin icon (FR-003).
+  function handleDelete(id: string): void {
+    deleteDialog = { open: true, ids: [id] };
+  }
+
+  // Toggle checkbox selection (FR-002, FR-010).
+  function toggleSelection(id: string): void {
+    const next = new Set(selection);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    selection = next;
+  }
+
+  // Handle "Delete Selected" button click (FR-004, FR-010).
+  function handleDeleteSelected(): void {
+    deleteDialog = { open: true, ids: [...selection] };
+  }
+
+  // Confirm deletion from the dialog.
+  async function confirmDelete(): Promise<void> {
+    const ids = deleteDialog.ids;
+    deleteDialog = { open: false, ids: [] };
+    // Clear checkbox selections after a batch delete (FR-011).
+    selection = new Set();
+    try {
+      if (ids.length === 1) {
+        await Remove(ids[0]);
+      } else {
+        await RemoveBatch(ids);
+      }
+    } catch (e) {
+      console.error("Failed to delete", e);
+      showToast("Failed to delete torrent(s)");
+    }
+  }
+
+  // Cancel deletion from the dialog.
+  function cancelDelete(): void {
+    deleteDialog = { open: false, ids: [] };
+  }
 </script>
 
 <div class="page">
   <header class="header">
     <h1 class="title">torrento</h1>
-    <AddTorrentButton onAdd={handleAdd} onError={handleAddError} />
+    <div class="header-actions">
+      {#if selection.size > 0}
+        <button
+          class="btn-delete-selected"
+          aria-label={`Delete ${selection.size} selected torrent(s)`}
+          onclick={handleDeleteSelected}
+        >
+          Delete Selected ({selection.size})
+        </button>
+      {/if}
+      <AddTorrentButton onAdd={handleAdd} onError={handleAddError} />
+    </div>
   </header>
 
   <div class="folder-bar">
@@ -84,9 +153,16 @@
   </div>
 
   <main class="content">
-    <QueueList items={items} />
+    <QueueList {items} onDelete={handleDelete} {selection} onToggle={toggleSelection} />
   </main>
 </div>
+
+<ConfirmDeleteDialog
+  open={deleteDialog.open}
+  count={deleteDialog.ids.length}
+  onConfirm={confirmDelete}
+  onCancel={cancelDelete}
+/>
 
 {#if toast.visible}
   <div class="toast" role="status" aria-live="polite">
@@ -109,6 +185,29 @@
     align-items: center;
     justify-content: space-between;
     flex-shrink: 0;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+
+  .btn-delete-selected {
+    padding: 6px 14px;
+    border: 1px solid var(--status-failed-text, #d32f2f);
+    border-radius: var(--radius-sm);
+    background: var(--status-failed-bg, #ffebee);
+    color: var(--status-failed-text, #d32f2f);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, opacity 0.15s ease;
+  }
+
+  .btn-delete-selected:hover {
+    background: var(--status-failed-text, #d32f2f);
+    color: #fff;
   }
 
   .title {

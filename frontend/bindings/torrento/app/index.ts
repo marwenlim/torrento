@@ -7,5 +7,6 @@ export {
 };
 
 export type {
+    QueueRemoved,
     QueueUpdate
 } from "./models.js";

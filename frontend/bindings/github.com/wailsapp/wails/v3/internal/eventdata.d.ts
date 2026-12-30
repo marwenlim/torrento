@@ -12,6 +12,7 @@ import type * as app$0 from "../../../../../torrento/app/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "queue:removed": app$0.QueueRemoved;
             "queue:update": app$0.QueueUpdate;
         }
     }

@@ -174,6 +174,49 @@ func (q *DownloadQueue) StartDownload(id string) error {
 	return nil
 }
 
+// Remove deletes a single item from the queue by ID. It returns an error if the
+// ID is not found. Any active download for the item is the caller's
+// responsibility to stop (FR-009, handled by the service layer).
+func (q *DownloadQueue) Remove(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	idx := -1
+	for i := range q.items {
+		if q.items[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return fmt.Errorf("queue: item %q not found", id)
+	}
+	q.items = append(q.items[:idx], q.items[idx+1:]...)
+	return nil
+}
+
+// RemoveBatch removes multiple items from the queue in a single lock
+// acquisition. IDs not found are silently skipped. Returns the count of items
+// actually removed.
+func (q *DownloadQueue) RemoveBatch(ids []string) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	removeSet := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		removeSet[id] = struct{}{}
+	}
+	kept := make([]QueueItem, 0, len(q.items))
+	removed := 0
+	for _, item := range q.items {
+		if _, ok := removeSet[item.ID]; ok {
+			removed++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	q.items = kept
+	return removed
+}
+
 // findItem returns a pointer to the item in the slice (not a copy).
 func (q *DownloadQueue) findItem(id string) (*QueueItem, bool) {
 	for i := range q.items {

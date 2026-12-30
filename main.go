@@ -15,6 +15,8 @@ var assets embed.FS
 func init() {
 	// Register the queue:update event with its typed payload.
 	application.RegisterEvent[app.QueueUpdate]("queue:update")
+	// Register the queue:removed event with its typed payload.
+	application.RegisterEvent[app.QueueRemoved]("queue:removed")
 }
 
 func main() {

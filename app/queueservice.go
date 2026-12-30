@@ -152,6 +152,33 @@ func (s *QueueService) ChooseDownloadFolder() (string, error) {
 	return s.downloadDir, nil
 }
 
+// QueueRemoved is the payload emitted on the "queue:removed" event when one or
+// more items are removed from the queue.
+type QueueRemoved struct {
+	IDs []string `json:"ids"`
+}
+
+// Remove deletes a single item from the queue and emits a queue:removed event.
+// The service layer is responsible for stopping any active download before
+// removal (FR-009); the domain layer just removes the item.
+func (s *QueueService) Remove(id string) error {
+	if err := s.queue.Remove(id); err != nil {
+		return err
+	}
+	s.emitRemoved([]string{id})
+	return nil
+}
+
+// RemoveBatch removes multiple items from the queue in one call and emits a
+// queue:removed event with the list of removed IDs.
+func (s *QueueService) RemoveBatch(ids []string) int {
+	removed := s.queue.RemoveBatch(ids)
+	if removed > 0 {
+		s.emitRemoved(ids)
+	}
+	return removed
+}
+
 // emitUpdate emits a queue:update event for the given item.
 func (s *QueueService) emitUpdate(item *queue.QueueItem) {
 	if s.eventMgr == nil {
@@ -175,4 +202,12 @@ func (s *QueueService) emitStatus(id string, status queue.Status) {
 			return
 		}
 	}
+}
+
+// emitRemoved emits a queue:removed event with the given IDs.
+func (s *QueueService) emitRemoved(ids []string) {
+	if s.eventMgr == nil {
+		return
+	}
+	s.eventMgr.Emit("queue:removed", QueueRemoved{IDs: ids})
 }

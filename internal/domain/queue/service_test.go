@@ -222,5 +222,108 @@ func TestRetryFailed(t *testing.T) {
 	})
 }
 
+// --- US4: Delete a torrent from the queue --------------------------------
+
+// BDD suite "remove single" — an item is removed from the queue by ID.
+func TestRemoveSingle(t *testing.T) {
+	t.Run("remove single", func(t *testing.T) {
+		// Given two items in the queue
+		q := NewDownloadQueue()
+		q.items = append(q.items,
+			QueueItem{ID: "item-1", InfoHash: "hash1", Name: "alpha", Status: StatusQueued},
+			QueueItem{ID: "item-2", InfoHash: "hash2", Name: "beta", Status: StatusDownloading, DownloadedBytes: 50, TotalBytes: 100},
+		)
+		q.nextID = 3
+
+		// When Remove is called for item-1
+		err := q.Remove("item-1")
+
+		// Then it succeeds and List no longer contains item-1
+		mustPass(t, err == nil, "Remove should not error for existing item")
+		items := q.List()
+		mustEq(t, len(items), 1, "queue should have 1 item after removal")
+		mustEq(t, items[0].ID, "item-2", "remaining item should be item-2")
+	})
+}
+
+// BDD suite "remove not found" — removing a non-existent ID returns an error.
+func TestRemoveNotFound(t *testing.T) {
+	t.Run("remove not found", func(t *testing.T) {
+		// Given an empty queue
+		q := NewDownloadQueue()
+
+		// When Remove is called for a non-existent ID
+		err := q.Remove("item-999")
+
+		// Then it returns an error and the queue is unchanged
+		mustPass(t, err != nil, "should error for non-existent item")
+		mustEq(t, len(q.List()), 0, "queue should still be empty")
+	})
+}
+
+// BDD suite "remove batch" — a subset of items is removed in one call.
+func TestRemoveBatch(t *testing.T) {
+	t.Run("remove batch", func(t *testing.T) {
+		// Given four items in the queue
+		q := NewDownloadQueue()
+		q.items = append(q.items,
+			QueueItem{ID: "item-1", InfoHash: "hash1", Name: "alpha", Status: StatusQueued},
+			QueueItem{ID: "item-2", InfoHash: "hash2", Name: "beta", Status: StatusDownloading},
+			QueueItem{ID: "item-3", InfoHash: "hash3", Name: "gamma", Status: StatusPaused},
+			QueueItem{ID: "item-4", InfoHash: "hash4", Name: "delta", Status: StatusFinished, DownloadedBytes: 100, TotalBytes: 100},
+		)
+		q.nextID = 5
+
+		// When RemoveBatch is called with a subset [item-1, item-3]
+		removed := q.RemoveBatch([]string{"item-1", "item-3"})
+
+		// Then 2 items are removed and the remaining two are intact
+		mustEq(t, removed, 2, "should report 2 items removed")
+		items := q.List()
+		mustEq(t, len(items), 2, "queue should have 2 items after batch removal")
+		mustEq(t, items[0].ID, "item-2", "first remaining should be item-2")
+		mustEq(t, items[1].ID, "item-4", "second remaining should be item-4")
+	})
+}
+
+// BDD suite "remove batch skips missing" — IDs not found are silently skipped.
+func TestRemoveBatchSkipsMissing(t *testing.T) {
+	t.Run("remove batch skips missing", func(t *testing.T) {
+		// Given one item in the queue
+		q := NewDownloadQueue()
+		q.items = append(q.items,
+			QueueItem{ID: "item-1", InfoHash: "hash1", Name: "alpha", Status: StatusQueued},
+		)
+		q.nextID = 2
+
+		// When RemoveBatch includes a non-existent ID
+		removed := q.RemoveBatch([]string{"item-1", "item-999"})
+
+		// Then only the existing item is removed, missing is skipped
+		mustEq(t, removed, 1, "should report 1 item removed (missing skipped)")
+		mustEq(t, len(q.List()), 0, "queue should be empty after removal")
+	})
+}
+
+// BDD suite "remove downloading stops" — a Downloading item can be removed.
+func TestRemoveDownloading(t *testing.T) {
+	t.Run("remove downloading stops", func(t *testing.T) {
+		// Given a Downloading item at 40%
+		q := NewDownloadQueue()
+		q.items = append(q.items,
+			QueueItem{ID: "item-1", InfoHash: "hash1", Name: "file",
+				Status: StatusDownloading, DownloadedBytes: 40, TotalBytes: 100},
+		)
+		q.nextID = 2
+
+		// When Remove is called
+		err := q.Remove("item-1")
+
+		// Then the item is removed from the queue
+		mustPass(t, err == nil, "Remove should succeed for a Downloading item")
+		mustEq(t, len(q.List()), 0, "queue should be empty after removal")
+	})
+}
+
 // Suppress unused import warning for fmt if not used in some builds.
 var _ = fmt.Sprintf

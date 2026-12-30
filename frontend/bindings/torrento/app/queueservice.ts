@@ -55,6 +55,23 @@ export function Pause(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * Remove deletes a single item from the queue and emits a queue:removed event.
+ * The service layer is responsible for stopping any active download before
+ * removal (FR-009); the domain layer just removes the item.
+ */
+export function Remove(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1070249884, id);
+}
+
+/**
+ * RemoveBatch removes multiple items from the queue in one call and emits a
+ * queue:removed event with the list of removed IDs.
+ */
+export function RemoveBatch(ids: string[] | null): $CancellablePromise<number> {
+    return $Call.ByID(2896204708, ids);
+}
+
+/**
  * Resume resumes a paused item (FR-013).
  */
 export function Resume(id: string): $CancellablePromise<void> {

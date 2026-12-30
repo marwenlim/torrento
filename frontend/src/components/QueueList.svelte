@@ -2,7 +2,17 @@
   import type { QueueItem } from "../../bindings/torrento/internal/domain/queue/models.js";
   import QueueItemRow from "./QueueItemRow.svelte";
 
-  const { items = [] }: { items?: QueueItem[] } = $props();
+  const {
+    items = [],
+    onDelete,
+    selection,
+    onToggle,
+  }: {
+    items?: QueueItem[];
+    onDelete: (id: string) => void;
+    selection?: Set<string>;
+    onToggle?: (id: string) => void;
+  } = $props();
 </script>
 
 <div class="queue-list">
@@ -27,7 +37,12 @@
     </div>
   {:else}
     {#each items as item (item.ID)}
-      <QueueItemRow {item} />
+      <QueueItemRow
+        {item}
+        {onDelete}
+        checked={selection ? selection.has(item.ID) : false}
+        onToggle={onToggle ? () => onToggle(item.ID) : undefined}
+      />
     {/each}
   {/if}
 </div>
