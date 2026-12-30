@@ -12,6 +12,7 @@ type DownloadQueue struct {
 	mu     sync.Mutex
 	items  []QueueItem
 	nextID int
+	path   string // on-disk persistence path; "" disables persistence
 }
 
 // NewDownloadQueue creates an empty queue.
@@ -20,6 +21,65 @@ func NewDownloadQueue() *DownloadQueue {
 		items:  nil,
 		nextID: 1,
 	}
+}
+
+// SetPath sets the on-disk file used for persistence. It is safe to call before
+// the first Save/Load. An empty path disables persistence.
+func (q *DownloadQueue) SetPath(path string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.path = path
+}
+
+// Save serializes the current queue to its persistence path (FR-001, FR-003).
+// It is a no-op when no path is set.
+func (q *DownloadQueue) Save() error {
+	q.mu.Lock()
+	items := make([]QueueItem, len(q.items))
+	copy(items, q.items)
+	path := q.path
+	q.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	return Save(path, items, FormatVersion)
+}
+
+// Load deserializes the queue from its persistence path and repopulates the
+// in-memory state, recomputing nextID so newly added items do not collide with
+// loaded ones (FR-004; data-model.md "nextID Recovery"). It is a no-op when no
+// path is set.
+func (q *DownloadQueue) Load() error {
+	q.mu.Lock()
+	path := q.path
+	q.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	items, err := Load(path)
+	if err != nil {
+		return err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.items = items
+	q.nextID = nextIDFrom(items)
+	return nil
+}
+
+// nextIDFrom computes the next item-number so new IDs (item-<n>) never collide
+// with loaded IDs. Returns 1 when the queue is empty.
+func nextIDFrom(items []QueueItem) int {
+	next := 1
+	for i := range items {
+		var n int
+		if _, err := fmt.Sscanf(items[i].ID, "item-%d", &n); err == nil {
+			if n+1 > next {
+				next = n + 1
+			}
+		}
+	}
+	return next
 }
 
 // AddError represents a structured error from the AddTorrent use case.

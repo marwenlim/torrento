@@ -48,6 +48,14 @@ export function List(): $CancellablePromise<queue$0.QueueItem[] | null> {
 }
 
 /**
+ * Load restores the persisted queue from disk before the window opens (FR-004).
+ * A missing or corrupted file yields an empty queue rather than an error.
+ */
+export function Load(): $CancellablePromise<void> {
+    return $Call.ByID(1142330608);
+}
+
+/**
  * Pause pauses a downloading item (FR-013).
  */
 export function Pause(id: string): $CancellablePromise<void> {
@@ -83,6 +91,13 @@ export function Resume(id: string): $CancellablePromise<void> {
  */
 export function Retry(id: string): $CancellablePromise<void> {
     return $Call.ByID(1032564086, id);
+}
+
+/**
+ * Save persists the current queue to disk (FR-003).
+ */
+export function Save(): $CancellablePromise<void> {
+    return $Call.ByID(2028445961);
 }
 
 /**

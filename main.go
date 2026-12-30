@@ -3,6 +3,9 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"torrento/app"
 
@@ -22,6 +25,25 @@ func init() {
 func main() {
 	// Create the queue service.
 	qa := app.NewQueueService()
+
+	// Restore the persisted queue before the window opens (FR-004). A missing or
+	// corrupted file yields an empty queue, never a crash (FR-011).
+	if err := qa.Load(); err != nil {
+		log.Printf("torrento: could not load saved queue: %v", err)
+	}
+
+	// Persist the queue on a terminal signal (Ctrl+C / SIGTERM) before the
+	// process exits (FR-003). Per-change saves already keep the file current
+	// for ungraceful exits; this covers graceful signal-driven exits.
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		<-sig
+		if err := qa.Save(); err != nil {
+			log.Printf("torrento: could not save queue on shutdown: %v", err)
+		}
+		os.Exit(0)
+	}()
 
 	// Create a new Wails application.
 	wapp := application.New(application.Options{
@@ -58,5 +80,9 @@ func main() {
 	// Run the application.
 	if err := wapp.Run(); err != nil {
 		log.Fatal(err)
+	}
+	// Persist on graceful termination (window close / normal exit).
+	if err := qa.Save(); err != nil {
+		log.Printf("torrento: could not save queue on exit: %v", err)
 	}
 }

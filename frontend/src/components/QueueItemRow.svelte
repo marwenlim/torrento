@@ -65,12 +65,17 @@
 
   <div class="row-actions">
     {#if item.Status === "Downloading"}
-      <button class="btn-action" aria-label={`Pause ${item.Name}`} onclick={onPause}>
-        Pause
+      <button class="btn-action btn-icon" aria-label={`Pause ${item.Name}`} onclick={onPause}>
+        <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="4" width="4" height="16" rx="1" />
+          <rect x="14" y="4" width="4" height="16" rx="1" />
+        </svg>
       </button>
     {:else if item.Status === "Paused"}
-      <button class="btn-action" aria-label={`Resume ${item.Name}`} onclick={onResume}>
-        Resume
+      <button class="btn-action btn-icon" aria-label={`Resume ${item.Name}`} onclick={onResume}>
+        <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20" />
+        </svg>
       </button>
     {:else if item.Status === "Failed"}
       <button class="btn-action btn-retry" aria-label={`Retry ${item.Name}`} onclick={onRetry}>
@@ -244,6 +249,25 @@
   }
 
   .icon-delete {
+    width: 16px;
+    height: 16px;
+  }
+
+  .btn-icon {
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+  }
+
+  .btn-icon:hover {
+    background: var(--accent-light);
+    border-color: var(--accent);
+  }
+
+  .icon-pause,
+  .icon-play {
     width: 16px;
     height: 16px;
   }

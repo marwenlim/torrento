@@ -22,6 +22,28 @@ Congratulations on generating your Wails3 application! This README will guide yo
 
    This will create a production-ready executable in the `build` directory.
 
+## Persisted Data (Download Queue)
+
+The download queue is persisted automatically, so it survives restarts and crashes —
+no "Save" or "Load" action is required.
+
+- **File location** (a single human-inspectable JSON file, no database):
+  - macOS: `~/Library/Application Support/torrento/queue.json`
+  - Windows: `%APPDATA%\torrento\queue.json`
+  - Linux: `~/.config/torrento/queue.json`
+- **Automatic**: the queue is saved after every state change (add, pause, resume,
+  retry, delete) and on quit, and loaded on startup.
+- **Crash safety**: each write goes to a temporary file that is atomically renamed,
+  so an interrupted write never corrupts the saved queue.
+- **Status on restart**: a torrent that was *Downloading* is restored as *Paused*
+  (the connection cannot survive a restart); *Paused*, *Finished*, and *Failed*
+  statuses are preserved with their progress.
+- **Format versioning**: the file carries a `version` field. If the version does not
+  match the running app (after an update), the old file is discarded and the app
+  starts with an empty queue — no migration is performed.
+- **No saved data or corrupted file**: the app shows an empty, usable queue and does
+  not crash.
+
 ## Exploring Wails3 Features
 
 Now that you have your project set up, it's time to explore the features that Wails3 offers:

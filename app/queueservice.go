@@ -5,6 +5,7 @@
 package app
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 
@@ -39,8 +40,15 @@ func NewQueueService() *QueueService {
 	if err != nil {
 		home = "."
 	}
+	q := queue.NewDownloadQueue()
+	// Resolve the on-disk queue path per data-model.md: os.UserConfigDir +
+	// "torrento/queue.json". On resolution failure, persistence is disabled
+	// (empty path) rather than crashing startup.
+	if cfgDir, cfgErr := os.UserConfigDir(); cfgErr == nil {
+		q.SetPath(filepath.Join(cfgDir, "torrento", "queue.json"))
+	}
 	return &QueueService{
-		queue:       queue.NewDownloadQueue(),
+		queue:       q,
 		downloadDir: filepath.Join(home, "Downloads"),
 	}
 }
@@ -58,6 +66,25 @@ func (s *QueueService) List() []queue.QueueItem {
 	result := make([]queue.QueueItem, len(items))
 	copy(result, items)
 	return result
+}
+
+// Load restores the persisted queue from disk before the window opens (FR-004).
+// A missing or corrupted file yields an empty queue rather than an error.
+func (s *QueueService) Load() error {
+	return s.queue.Load()
+}
+
+// Save persists the current queue to disk (FR-003).
+func (s *QueueService) Save() error {
+	return s.queue.Save()
+}
+
+// saveQuietly persists the queue, logging any error instead of propagating it,
+// so a failed save never crashes the app (contracts/queue-file-format.md).
+func (s *QueueService) saveQuietly() {
+	if err := s.queue.Save(); err != nil {
+		log.Printf("torrento: could not save queue: %v", err)
+	}
 }
 
 // AddTorrent opens a native file picker, parses the selected .torrent,
@@ -95,6 +122,7 @@ func (s *QueueService) AddTorrent() (*queue.QueueItem, error) {
 
 	// Emit update for the newly added item.
 	s.emitUpdate(item)
+	s.saveQuietly()
 	return item, nil
 }
 
@@ -104,6 +132,7 @@ func (s *QueueService) Pause(id string) error {
 		return err
 	}
 	s.emitStatus(id, queue.StatusPaused)
+	s.saveQuietly()
 	return nil
 }
 
@@ -113,6 +142,7 @@ func (s *QueueService) Resume(id string) error {
 		return err
 	}
 	s.emitStatus(id, queue.StatusDownloading)
+	s.saveQuietly()
 	return nil
 }
 
@@ -122,6 +152,7 @@ func (s *QueueService) Retry(id string) error {
 		return err
 	}
 	s.emitStatus(id, queue.StatusQueued)
+	s.saveQuietly()
 	return nil
 }
 
@@ -166,6 +197,7 @@ func (s *QueueService) Remove(id string) error {
 		return err
 	}
 	s.emitRemoved([]string{id})
+	s.saveQuietly()
 	return nil
 }
 
@@ -175,6 +207,7 @@ func (s *QueueService) RemoveBatch(ids []string) int {
 	removed := s.queue.RemoveBatch(ids)
 	if removed > 0 {
 		s.emitRemoved(ids)
+		s.saveQuietly()
 	}
 	return removed
 }

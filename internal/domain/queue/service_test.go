@@ -1,7 +1,10 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -322,6 +325,135 @@ func TestRemoveDownloading(t *testing.T) {
 		// Then the item is removed from the queue
 		mustPass(t, err == nil, "Remove should succeed for a Downloading item")
 		mustEq(t, len(q.List()), 0, "queue should be empty after removal")
+	})
+}
+
+// --- US1/US2/US3: Persist the queue to disk --------------------------------
+
+// BDD suite "persist save" — a queue is written to a file and the file contains
+// the version and items.
+func TestPersistSave(t *testing.T) {
+	t.Run("save", func(t *testing.T) {
+		// Given a queue with two items
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+		items := []QueueItem{
+			{ID: "item-1", InfoHash: "h1", Name: "alpha", Status: StatusPaused, DownloadedBytes: 10, TotalBytes: 100},
+			{ID: "item-2", InfoHash: "h2", Name: "beta", Status: StatusFinished, DownloadedBytes: 100, TotalBytes: 100},
+		}
+
+		// When Save writes them to disk
+		err := Save(path, items, FormatVersion)
+
+		// Then the file exists, is valid JSON, and holds the version + items
+		mustPass(t, err == nil, "save should not error")
+		data, readErr := os.ReadFile(path)
+		mustPass(t, readErr == nil, "file should be readable")
+		var st QueueState
+		mustPass(t, json.Unmarshal(data, &st) == nil, "file should be valid JSON")
+		mustEq(t, st.Version, FormatVersion, "version should match")
+		mustEq(t, len(st.Items), 2, "two items should be saved")
+	})
+}
+
+// BDD suite "persist load" — a saved queue is read back; Downloading is restored
+// as Paused and Finished stays at 100%.
+func TestPersistLoad(t *testing.T) {
+	t.Run("load", func(t *testing.T) {
+		// Given a saved queue with a Downloading item and a Finished item
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+		items := []QueueItem{
+			{ID: "item-1", InfoHash: "h1", Name: "dl", Status: StatusDownloading, DownloadedBytes: 30, TotalBytes: 100},
+			{ID: "item-2", InfoHash: "h2", Name: "done", Status: StatusFinished, DownloadedBytes: 100, TotalBytes: 100},
+		}
+		mustPass(t, Save(path, items, FormatVersion) == nil, "save should not error")
+
+		// When Load reads it back
+		loaded, err := Load(path)
+
+		// Then items match, Downloading is restored as Paused, Finished stays 100%
+		mustPass(t, err == nil, "load should not error")
+		mustEq(t, len(loaded), 2, "two items should load")
+		mustEq(t, loaded[0].Status, StatusPaused, "Downloading should be restored as Paused")
+		mustEq(t, loaded[0].DownloadedBytes, int64(30), "progress retained during load")
+		mustEq(t, loaded[1].Status, StatusFinished, "Finished should stay Finished")
+		mustEq(t, loaded[1].ProgressPercent(), 100, "Finished should be 100%")
+	})
+}
+
+// BDD suite "persist crash-safe" — an interrupted write (a leftover temp file,
+// rename never happened) leaves the previous good file recoverable.
+func TestPersistCrashSafe(t *testing.T) {
+	t.Run("crash-safe", func(t *testing.T) {
+		// Given a good file is on disk
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+		good := []QueueItem{{ID: "item-1", InfoHash: "h1", Name: "good", Status: StatusPaused, DownloadedBytes: 5, TotalBytes: 10}}
+		mustPass(t, Save(path, good, FormatVersion) == nil, "initial save should not error")
+
+		// And a Save is interrupted mid-write (a leftover temp file, no rename)
+		tmp := filepath.Join(dir, ".queue-crash.tmp")
+		mustPass(t, os.WriteFile(tmp, []byte("partial"), 0o644) == nil, "write temp should not error")
+
+		// When Load runs, it reads the target path, not the temp file
+		loaded, err := Load(path)
+
+		// Then the previous good file is recovered, with no corruption
+		mustPass(t, err == nil, "load should not error")
+		mustEq(t, len(loaded), 1, "good item should be recovered")
+		mustEq(t, loaded[0].Name, "good", "good item recovered")
+	})
+}
+
+// BDD suite "persist empty" — loading with no saved file yields an empty queue.
+func TestPersistEmpty(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		// Given no saved queue exists
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+
+		// When Load is called
+		loaded, err := Load(path)
+
+		// Then an empty queue is returned with no error (FR-011)
+		mustPass(t, err == nil, "missing file should not error")
+		mustEq(t, len(loaded), 0, "queue should be empty")
+	})
+}
+
+// BDD suite "persist corrupted" — a corrupted file yields an empty queue.
+func TestPersistCorrupted(t *testing.T) {
+	t.Run("corrupted", func(t *testing.T) {
+		// Given a corrupted queue file
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+		mustPass(t, os.WriteFile(path, []byte("not json"), 0o644) == nil, "write should not error")
+
+		// When Load is called
+		loaded, err := Load(path)
+
+		// Then an empty queue is returned with no crash (FR-011)
+		mustPass(t, err == nil, "corrupted file should not error")
+		mustEq(t, len(loaded), 0, "queue should be empty")
+	})
+}
+
+// BDD suite "persist version mismatch" — a file with the wrong version is
+// discarded, yielding an empty queue.
+func TestPersistVersionMismatch(t *testing.T) {
+	t.Run("version-mismatch", func(t *testing.T) {
+		// Given a queue file with a different version
+		dir := t.TempDir()
+		path := filepath.Join(dir, "queue.json")
+		mustPass(t, os.WriteFile(path, []byte(`{"version": 99, "items": []}`), 0o644) == nil, "write should not error")
+
+		// When Load is called
+		loaded, err := Load(path)
+
+		// Then the file is discarded and an empty queue is returned (FR-011)
+		mustPass(t, err == nil, "version mismatch should not error")
+		mustEq(t, len(loaded), 0, "queue should be empty after version mismatch")
 	})
 }
 
