@@ -1,8 +1,41 @@
-.task
-.wails
-bin
-frontend/dist
-frontend/node_modules
-build/ios/xcode/wails-path.env
-.qwen
-.idea
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE / editor
+.idea/
+.vscode/
+*.iml
+
+# Go
+*.exe
+*.test
+*.out
+*.so
+*.dll
+*.a
+*.o
+vendor/
+
+# Node.js / frontend
+frontend/node_modules/
+frontend/dist/
+
+# Wails
+.task/
+.wails/
+bin/
+build/ios/xcode/
+build/ios/Info.dev.plist
+build/darwin/Assets.car
+build/darwin/Info.dev.plist
+
+# Tooling
+.qwen/
+__pycache__/
+*.pyc
+
+# Logs / temp
+*.log
+*.tmp
+*.swp
