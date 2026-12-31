@@ -41,6 +41,22 @@ func (d *BencodeDict) GetString(key string) string {
 	return ""
 }
 
+// GetInt64 returns the integer at the given key, or 0 when absent or not an int.
+func (d *BencodeDict) GetInt64(key string) int64 {
+	if n, ok := d.Get(key).(BencodeInt); ok {
+		return int64(n)
+	}
+	return 0
+}
+
+// GetBool returns a bencode int at the given key as a non-zero/zero boolean.
+func (d *BencodeDict) GetBool(key string) bool {
+	if n, ok := d.Get(key).(BencodeInt); ok {
+		return n != 0
+	}
+	return false
+}
+
 // BencodeList is a bencode list (ordered values).
 type BencodeList []Bencode
 

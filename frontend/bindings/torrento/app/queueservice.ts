@@ -3,7 +3,8 @@
 
 /**
  * QueueService is the Wails service that exposes the download queue to the
- * frontend. It wraps the pure domain queue and emits progress events.
+ * frontend. It wraps the pure domain queue, the torrent metadata store, and
+ * emits progress events.
  * @module
  */
 

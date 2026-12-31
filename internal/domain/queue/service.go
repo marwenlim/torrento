@@ -84,7 +84,7 @@ func nextIDFrom(items []QueueItem) int {
 
 // AddError represents a structured error from the AddTorrent use case.
 type AddError struct {
-	// Code is "duplicate" or "unreadable".
+	// Code is "duplicate", "unreadable", or "unsupported version".
 	Code string
 	// Message is a user-facing description.
 	Message string
@@ -97,6 +97,9 @@ func (e *AddError) IsDuplicate() bool { return e.Code == "duplicate" }
 
 // IsUnreadable reports whether the error is an unreadable/invalid file rejection.
 func (e *AddError) IsUnreadable() bool { return e.Code == "unreadable" }
+
+// IsUnsupportedVersion reports whether the error is a v2/hybrid version rejection.
+func (e *AddError) IsUnsupportedVersion() bool { return e.Code == "unsupported version" }
 
 // List returns a copy of all items in the queue.
 func (q *DownloadQueue) List() []QueueItem {

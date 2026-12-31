@@ -5,11 +5,13 @@
 package app
 
 import (
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 
 	"torrento/internal/domain/queue"
+	"torrento/internal/domain/torrentmeta"
 	"torrento/internal/torrent"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -24,9 +26,11 @@ type QueueUpdate struct {
 }
 
 // QueueService is the Wails service that exposes the download queue to the
-// frontend. It wraps the pure domain queue and emits progress events.
+// frontend. It wraps the pure domain queue, the torrent metadata store, and
+// emits progress events.
 type QueueService struct {
 	queue       *queue.DownloadQueue
+	metaStore   *torrentmeta.Store
 	downloadDir string
 	eventMgr    *application.EventManager
 	dialogMgr   *application.DialogManager
@@ -41,14 +45,18 @@ func NewQueueService() *QueueService {
 		home = "."
 	}
 	q := queue.NewDownloadQueue()
-	// Resolve the on-disk queue path per data-model.md: os.UserConfigDir +
-	// "torrento/queue.json". On resolution failure, persistence is disabled
-	// (empty path) rather than crashing startup.
+	metaStore := torrentmeta.NewStore("")
+	// Resolve the on-disk paths per data-model.md / contracts/metadata-file-format.md:
+	// os.UserConfigDir + "torrento/queue.json" and "torrento/metadata.json". On
+	// resolution failure, persistence is disabled (empty path) rather than
+	// crashing startup.
 	if cfgDir, cfgErr := os.UserConfigDir(); cfgErr == nil {
 		q.SetPath(filepath.Join(cfgDir, "torrento", "queue.json"))
+		metaStore = torrentmeta.NewStore(filepath.Join(cfgDir, "torrento", "metadata.json"))
 	}
 	return &QueueService{
 		queue:       q,
+		metaStore:   metaStore,
 		downloadDir: filepath.Join(home, "Downloads"),
 	}
 }
@@ -105,9 +113,16 @@ func (s *QueueService) AddTorrent() (*queue.QueueItem, error) {
 		return nil, nil
 	}
 
-	// Parse the .torrent file.
+	// Parse the .torrent file. A v2/hybrid torrent is out of scope (FR-011); any
+	// other parse failure is an unreadable/invalid file (FR-008).
 	parsed, err := torrent.ParseTorrent(path)
 	if err != nil {
+		if errors.Is(err, torrent.ErrUnsupportedVersion) {
+			return nil, &queue.AddError{
+				Code:    "unsupported version",
+				Message: "This torrent uses a version that is not supported yet.",
+			}
+		}
 		return nil, &queue.AddError{
 			Code:    "unreadable",
 			Message: "The selected file could not be read as a valid torrent.",
@@ -120,10 +135,57 @@ func (s *QueueService) AddTorrent() (*queue.QueueItem, error) {
 		return nil, err
 	}
 
+	// Persist the captured metadata keyed by info hash (FR-005). A failed parse
+	// never reaches here, so no partial metadata is stored (FR-008).
+	s.saveMetaQuietly(parsed)
+
+	// Log the captured metadata for visibility.
+	s.logMetadata(parsed)
+
 	// Emit update for the newly added item.
 	s.emitUpdate(item)
 	s.saveQuietly()
 	return item, nil
+}
+
+// logMetadata writes a concise summary of a torrent's parsed metadata to the log
+// when it is added. The raw piece hashes are omitted (they can be large); their
+// count is logged instead.
+func (s *QueueService) logMetadata(pt *torrent.ParsedTorrent) {
+	log.Printf("torrento: added torrent %q (infoHash %s)", pt.Name, pt.InfoHash)
+	log.Printf("  pieceLength=%d pieces=%d totalBytes=%d singleFile=%t",
+		pt.PieceLength, pt.PieceCount(), pt.TotalBytes, pt.SingleFile)
+	if !pt.SingleFile {
+		log.Printf("  files: %d", len(pt.Files))
+	}
+	for _, t := range pt.Trackers {
+		log.Printf("  tracker[tier %d]: %s", t.Tier, t.URL)
+	}
+	for _, seed := range pt.WebSeeds {
+		log.Printf("  web-seed: %s", seed)
+	}
+	if pt.Comment != "" || pt.CreatedBy != "" || pt.CreationDate != 0 || pt.Private {
+		log.Printf("  comment=%q createdBy=%q creationDate=%d private=%t",
+			pt.Comment, pt.CreatedBy, pt.CreationDate, pt.Private)
+	}
+}
+
+// saveMetaQuietly persists torrent metadata, logging any error instead of
+// propagating it so a failed save never crashes the app.
+func (s *QueueService) saveMetaQuietly(pt *torrent.ParsedTorrent) {
+	if err := s.metaStore.Save(pt); err != nil {
+		log.Printf("torrento: could not save torrent metadata: %v", err)
+	}
+}
+
+// infoHashFor returns the info hash of the queue item with the given ID, or "".
+func (s *QueueService) infoHashFor(id string) string {
+	for _, item := range s.queue.List() {
+		if item.ID == id {
+			return item.InfoHash
+		}
+	}
+	return ""
 }
 
 // Pause pauses a downloading item (FR-013).
@@ -193,8 +255,15 @@ type QueueRemoved struct {
 // The service layer is responsible for stopping any active download before
 // removal (FR-009); the domain layer just removes the item.
 func (s *QueueService) Remove(id string) error {
+	// Capture the info hash before removal so its metadata is deleted too (FR-006).
+	infoHash := s.infoHashFor(id)
 	if err := s.queue.Remove(id); err != nil {
 		return err
+	}
+	if infoHash != "" {
+		if err := s.metaStore.Remove(infoHash); err != nil {
+			log.Printf("torrento: could not remove torrent metadata: %v", err)
+		}
 	}
 	s.emitRemoved([]string{id})
 	s.saveQuietly()
@@ -204,8 +273,26 @@ func (s *QueueService) Remove(id string) error {
 // RemoveBatch removes multiple items from the queue in one call and emits a
 // queue:removed event with the list of removed IDs.
 func (s *QueueService) RemoveBatch(ids []string) int {
+	// Capture the info hashes of the items being removed (FR-006).
+	items := s.queue.List()
+	infoHashes := make([]string, 0, len(ids))
+	for _, id := range ids {
+		for _, item := range items {
+			if item.ID == id {
+				infoHashes = append(infoHashes, item.InfoHash)
+				break
+			}
+		}
+	}
 	removed := s.queue.RemoveBatch(ids)
 	if removed > 0 {
+		for _, h := range infoHashes {
+			if h != "" {
+				if err := s.metaStore.Remove(h); err != nil {
+					log.Printf("torrento: could not remove torrent metadata: %v", err)
+				}
+			}
+		}
 		s.emitRemoved(ids)
 		s.saveQuietly()
 	}

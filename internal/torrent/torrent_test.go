@@ -3,6 +3,7 @@ package torrent
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -143,7 +144,7 @@ func TestParseSyntheticMultiFile(t *testing.T) {
 	}
 
 	// Total bytes should be 100 (sum of file lengths)
-	if total := computeTotalBytes(infoDict); total != 100 {
+	if _, _, total := extractFiles(infoDict); total != 100 {
 		t.Fatalf("expected total 100, got %d", total)
 	}
 }
@@ -179,20 +180,278 @@ func TestInfoHashRoundTrip(t *testing.T) {
 	}
 }
 
-// BDD suite "parse invalid" — a non-bencoded file is rejected.
-func TestParseInvalid(t *testing.T) {
-	// Given a file that is not valid bencode
-	dir := t.TempDir()
-	invalidPath := filepath.Join(dir, "invalid.torrent")
-	os.WriteFile(invalidPath, []byte("this is not bencoded"), 0644)
+// BDD suite "parse complete single-file" — a single-file torrent yields the full
+// v1 metadata (name, piece length, pieces, total bytes, trackers, SingleFile=true).
+func TestParseCompleteSingleFile(t *testing.T) {
+	// Given a single-file torrent with trackers
+	info := &BencodeDict{}
+	info.Keys = append(info.Keys, "name", "length", "piece length", "pieces")
+	info.Values = append(info.Values,
+		BencodeBytes("alpha.iso"),
+		BencodeInt(32000),
+		BencodeInt(16384),
+		BencodeBytes(make([]byte, 40)), // 2 pieces of 20 bytes
+	)
+	root := &BencodeDict{}
+	root.Keys = append(root.Keys, "announce", "info")
+	root.Values = append(root.Values,
+		BencodeBytes("udp://tracker.example.com:6969/announce"),
+		info,
+	)
+	path := writeEncoded(t, root)
 
 	// When ParseTorrent is called
-	_, err := ParseTorrent(invalidPath)
-
-	// Then it returns an error
-	if err == nil {
-		t.Fatal("expected error for invalid torrent")
+	parsed, err := ParseTorrent(path)
+	if err != nil {
+		t.Fatalf("ParseTorrent failed: %v", err)
 	}
+
+	// Then the full metadata is captured
+	if parsed.Name != "alpha.iso" {
+		t.Errorf("name: got %q, want alpha.iso", parsed.Name)
+	}
+	if parsed.PieceLength != 16384 {
+		t.Errorf("piece length: got %d, want 16384", parsed.PieceLength)
+	}
+	if len(parsed.Pieces) != 40 {
+		t.Errorf("pieces: got %d bytes, want 40", len(parsed.Pieces))
+	}
+	if !parsed.SingleFile {
+		t.Error("SingleFile should be true for a single-file torrent")
+	}
+	if parsed.TotalBytes != 32000 {
+		t.Errorf("total bytes: got %d, want 32000", parsed.TotalBytes)
+	}
+	if len(parsed.Trackers) != 1 || parsed.Trackers[0].URL != "udp://tracker.example.com:6969/announce" {
+		t.Errorf("trackers: got %+v, want one announce URL", parsed.Trackers)
+	}
+}
+
+// BDD suite "parse complete multi-file" — a multi-file torrent yields the ordered
+// file list with per-file paths and lengths plus the summed total.
+func TestParseCompleteMultiFile(t *testing.T) {
+	// Given a multi-file torrent with two files
+	file1 := &BencodeDict{}
+	file1.Keys = append(file1.Keys, "path", "length")
+	file1.Values = append(file1.Values,
+		BencodeList{BencodeBytes("sub"), BencodeBytes("one.txt")},
+		BencodeInt(100),
+	)
+	file2 := &BencodeDict{}
+	file2.Keys = append(file2.Keys, "path", "length")
+	file2.Values = append(file2.Values,
+		BencodeList{BencodeBytes("two.txt")},
+		BencodeInt(300),
+	)
+	info := &BencodeDict{}
+	info.Keys = append(info.Keys, "name", "files", "piece length", "pieces")
+	info.Values = append(info.Values,
+		BencodeBytes("collection"),
+		BencodeList{file1, file2},
+		BencodeInt(16384),
+		BencodeBytes(make([]byte, 20)),
+	)
+	root := &BencodeDict{}
+	root.Keys = append(root.Keys, "announce", "info")
+	root.Values = append(root.Values,
+		BencodeBytes("udp://tracker.example.com:6969/announce"),
+		info,
+	)
+	path := writeEncoded(t, root)
+
+	// When ParseTorrent is called
+	parsed, err := ParseTorrent(path)
+	if err != nil {
+		t.Fatalf("ParseTorrent failed: %v", err)
+	}
+
+	// Then the file list and summed total are captured
+	if parsed.SingleFile {
+		t.Error("SingleFile should be false for a multi-file torrent")
+	}
+	if len(parsed.Files) != 2 {
+		t.Fatalf("files: got %d, want 2", len(parsed.Files))
+	}
+	if got := parsed.Files[0].Path; len(got) != 2 || got[0] != "sub" || got[1] != "one.txt" {
+		t.Errorf("file[0] path: got %v, want [sub one.txt]", got)
+	}
+	if parsed.Files[0].Length != 100 || parsed.Files[1].Length != 300 {
+		t.Errorf("file lengths: got %d,%d, want 100,300", parsed.Files[0].Length, parsed.Files[1].Length)
+	}
+	if parsed.TotalBytes != 400 {
+		t.Errorf("total bytes: got %d, want 400", parsed.TotalBytes)
+	}
+}
+
+// BDD suite "parse optional fields" — a torrent carrying optional fields captures
+// each (comment, created by, creation date, url-list, private).
+func TestParseOptionalFields(t *testing.T) {
+	// Given a torrent with optional fields
+	info := &BencodeDict{}
+	info.Keys = append(info.Keys, "name", "length", "piece length", "pieces", "comment", "created by", "creation date", "private")
+	info.Values = append(info.Values,
+		BencodeBytes("opt.iso"),
+		BencodeInt(1000),
+		BencodeInt(16384),
+		BencodeBytes(make([]byte, 20)),
+		BencodeBytes("a comment"),
+		BencodeBytes("qBittorrent/5.0.0"),
+		BencodeInt(1700000000),
+		BencodeInt(1),
+	)
+	urlList := BencodeList{BencodeBytes("http://seed.example.com/")}
+	root := &BencodeDict{}
+	root.Keys = append(root.Keys, "announce", "info", "url-list")
+	root.Values = append(root.Values,
+		BencodeBytes("udp://tracker.example.com:6969/announce"),
+		info,
+		urlList,
+	)
+	path := writeEncoded(t, root)
+
+	// When ParseTorrent is called
+	parsed, err := ParseTorrent(path)
+	if err != nil {
+		t.Fatalf("ParseTorrent failed: %v", err)
+	}
+
+	// Then each optional field is captured
+	if parsed.Comment != "a comment" {
+		t.Errorf("comment: got %q, want 'a comment'", parsed.Comment)
+	}
+	if parsed.CreatedBy != "qBittorrent/5.0.0" {
+		t.Errorf("created by: got %q, want qBittorrent/5.0.0", parsed.CreatedBy)
+	}
+	if parsed.CreationDate != 1700000000 {
+		t.Errorf("creation date: got %d, want 1700000000", parsed.CreationDate)
+	}
+	if !parsed.Private {
+		t.Error("private should be true")
+	}
+	if len(parsed.WebSeeds) != 1 || parsed.WebSeeds[0] != "http://seed.example.com/" {
+		t.Errorf("web seeds: got %v, want [http://seed.example.com/]", parsed.WebSeeds)
+	}
+}
+
+// BDD suite "parse invalid" — each malformed/unsupported input is rejected.
+func TestParseInvalid(t *testing.T) {
+	t.Run("non-bencode", func(t *testing.T) {
+		// Given a file that is not valid bencode
+		dir := t.TempDir()
+		invalidPath := filepath.Join(dir, "invalid.torrent")
+		if err := os.WriteFile(invalidPath, []byte("this is not bencoded"), 0644); err != nil {
+			t.Fatalf("write temp: %v", err)
+		}
+
+		// When ParseTorrent is called
+		_, err := ParseTorrent(invalidPath)
+
+		// Then it returns an error
+		if err == nil {
+			t.Fatal("expected error for invalid torrent")
+		}
+	})
+
+	t.Run("missing info dict", func(t *testing.T) {
+		// Given a root dict with no info dictionary
+		root := &BencodeDict{}
+		root.Keys = append(root.Keys, "announce")
+		root.Values = append(root.Values, BencodeBytes("udp://tracker.example.com:6969/announce"))
+		path := writeEncoded(t, root)
+
+		// When ParseTorrent is called
+		_, err := ParseTorrent(path)
+
+		// Then it is rejected
+		if err == nil {
+			t.Fatal("expected error for a torrent with no info dict")
+		}
+	})
+
+	t.Run("missing piece length", func(t *testing.T) {
+		// Given an info dict with no "piece length"
+		info := &BencodeDict{}
+		info.Keys = append(info.Keys, "name", "length", "pieces")
+		info.Values = append(info.Values,
+			BencodeBytes("nope.iso"),
+			BencodeInt(1000),
+			BencodeBytes(make([]byte, 20)),
+		)
+		root := &BencodeDict{}
+		root.Keys = append(root.Keys, "info")
+		root.Values = append(root.Values, info)
+		path := writeEncoded(t, root)
+
+		// When ParseTorrent is called
+		_, err := ParseTorrent(path)
+
+		// Then it is rejected
+		if err == nil {
+			t.Fatal("expected error for a torrent with no piece length")
+		}
+	})
+
+	t.Run("pieces not a multiple of 20", func(t *testing.T) {
+		// Given an info dict whose pieces length is not a multiple of 20
+		info := &BencodeDict{}
+		info.Keys = append(info.Keys, "name", "length", "piece length", "pieces")
+		info.Values = append(info.Values,
+			BencodeBytes("bad.iso"),
+			BencodeInt(1000),
+			BencodeInt(16384),
+			BencodeBytes(make([]byte, 10)), // 10 is not a multiple of 20
+		)
+		root := &BencodeDict{}
+		root.Keys = append(root.Keys, "info")
+		root.Values = append(root.Values, info)
+		path := writeEncoded(t, root)
+
+		// When ParseTorrent is called
+		_, err := ParseTorrent(path)
+
+		// Then it is rejected
+		if err == nil {
+			t.Fatal("expected error for pieces not a multiple of 20")
+		}
+	})
+}
+
+// BDD suite "reject unsupported version" — a torrent with a v2 marker is rejected.
+func TestRejectUnsupportedVersion(t *testing.T) {
+	// Given a torrent whose info dict carries a v2 marker (metainfo)
+	info := &BencodeDict{}
+	info.Keys = append(info.Keys, "name", "piece length", "metainfo")
+	info.Values = append(info.Values,
+		BencodeBytes("v2.iso"),
+		BencodeInt(16384),
+		BencodeBytes(make([]byte, 16)), // metainfo (SHA-256 root)
+	)
+	root := &BencodeDict{}
+	root.Keys = append(root.Keys, "announce", "info")
+	root.Values = append(root.Values,
+		BencodeBytes("udp://tracker.example.com:6969/announce"),
+		info,
+	)
+	path := writeEncoded(t, root)
+
+	// When ParseTorrent is called
+	_, err := ParseTorrent(path)
+
+	// Then it is rejected as an unsupported version
+	if !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("expected ErrUnsupportedVersion, got %v", err)
+	}
+}
+
+// writeEncoded writes a bencoded structure to a temp file and returns its path.
+func writeEncoded(t *testing.T, root *BencodeDict) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.torrent")
+	if err := os.WriteFile(path, EncodeBencode(root), 0644); err != nil {
+		t.Fatalf("write temp torrent: %v", err)
+	}
+	return path
 }
 
 // BDD suite "parse missing file" — a non-existent file returns an error.
