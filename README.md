@@ -44,6 +44,25 @@ no "Save" or "Load" action is required.
 - **No saved data or corrupted file**: the app shows an empty, usable queue and does
   not crash.
 
+## Persisted Data (Torrent Metadata)
+
+When a torrent is added, the application parses the `.torrent` file and stores its
+complete metadata, so a future download feature can reach the trackers and download the
+files without re-reading the file. No user action is required and no new UI is shown.
+
+- **File location**: `torrento/metadata.json` in the same config directory as the queue
+  above (e.g. `~/Library/Application Support/torrento/metadata.json` on macOS).
+- **Contents**: the metadata for each active torrent, keyed by its information hash —
+  name, piece length, pieces, file layout, trackers, web seeds, and optional fields
+  (comment, created by, creation date, private).
+- **Automatic**: metadata is stored when a torrent is added and removed when the torrent
+  is deleted, so nothing is left behind.
+- **Crash safety / format versioning**: the same atomic write-and-rename and `version`
+  behaviour as the queue file.
+- **Scope**: only v1 torrents are parsed; a v2 or hybrid torrent (an `info.metainfo`
+  field) is rejected as an unsupported version. A tracker-less torrent is still parsed
+  and stored, with no trackers recorded.
+
 ## Exploring Wails3 Features
 
 Now that you have your project set up, it's time to explore the features that Wails3 offers:
