@@ -72,6 +72,22 @@ func joinTrackerURL(url, query string) string {
 	return url + "?" + query
 }
 
+// trackerHostPort extracts the host and port from a UDP tracker URL, stripping
+// the scheme and any path such as "/announce". BEP-0015 tracker URLs commonly
+// carry a path that net.SplitHostPort would otherwise reject with "too many
+// colons in address".
+func trackerHostPort(rawURL string) (string, string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return "", "", fmt.Errorf("bad host:port in %q: %w", rawURL, err)
+	}
+	return host, port, nil
+}
+
 // udpAnnouncer is the Announcer over UDP (BEP-0015): connect, then announce.
 // The transport is injectable so the suite runs against an in-memory double.
 type udpAnnouncer struct {
@@ -86,8 +102,7 @@ func NewUDPAnnouncer() *udpAnnouncer {
 
 // Announce performs a BEP-0015 connect→announce round-trip and returns peers.
 func (a *udpAnnouncer) Announce(ctx context.Context, tracker torrent.Tracker, req AnnounceRequest) ([]Peer, error) {
-	url := strings.TrimPrefix(strings.TrimPrefix(tracker.URL, "udp+"), "udp://")
-	host, portStr, err := net.SplitHostPort(url)
+	host, portStr, err := trackerHostPort(tracker.URL)
 	if err != nil {
 		return nil, fmt.Errorf("bittorrent: bad udp tracker %q: %w", tracker.URL, err)
 	}

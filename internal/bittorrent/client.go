@@ -194,7 +194,8 @@ func missingPieces(have []bool, count int) []int {
 // torrent with neither trackers nor a web seed returns ErrNoSource (FR-009).
 func (c *Client) realSource(ctx context.Context, req DownloadRequest) (PieceSource, error) {
 	// Prefer tracker peers when the torrent has trackers and an announcer is set.
-	if c.Announcer != nil && len(req.Torrent.Trackers) > 0 {
+	announced := c.Announcer != nil && len(req.Torrent.Trackers) > 0
+	if announced {
 		tc := c.Announcer.ForTorrent(req.Torrent.Trackers)
 		peers, err := tc.AnnouncePeers(ctx, c.announceRequest(req, EventNone))
 		if err == nil && len(peers) > 0 {
@@ -203,9 +204,21 @@ func (c *Client) realSource(ctx context.Context, req DownloadRequest) (PieceSour
 				return pool, nil
 			}
 		}
-		// Trackers failed or returned no peers: fall through to a web seed.
+		// Trackers failed or returned no connectable peers: fall through to a web seed.
 	}
-	return newWebSeedSource(req, c.WebSeedClient)
+
+	// Web seed fallback (single-file torrents only).
+	if src, err := newWebSeedSource(req, c.WebSeedClient); err == nil {
+		return src, nil
+	}
+
+	// No web seed available. Distinguish "no source at all" (FR-009) from
+	// "had trackers but none yielded a usable peer", so the failure is not
+	// mislabelled.
+	if announced {
+		return nil, errors.New("bittorrent: trackers returned no usable peers and no web seed is available")
+	}
+	return nil, ErrNoSource
 }
 
 // announceRequest builds the announce request from the download request.

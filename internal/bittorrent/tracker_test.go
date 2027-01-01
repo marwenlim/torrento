@@ -64,6 +64,56 @@ func TestTrackerAnnounceHTTP(t *testing.T) {
 	}
 }
 
+// TestTrackerHostPort proves the fix for the "too many colons" bug: a UDP
+// tracker URL carrying a "/announce" path is parsed to host+port, and a pathless
+// URL is handled too.
+func TestTrackerHostPort(t *testing.T) {
+	// Given a UDP tracker URL with an /announce path.
+	// Then the path is stripped and host/port are recovered.
+	cases := []struct {
+		raw  string
+		host string
+		port string
+	}{
+		{"udp://tracker.opentrackr.org:1337/announce", "tracker.opentrackr.org", "1337"},
+		{"udp://open.stealth.si:80/announce", "open.stealth.si", "80"},
+		{"udp://tracker.torrent.eu.org:451", "tracker.torrent.eu.org", "451"},
+	}
+	for _, c := range cases {
+		host, port, err := trackerHostPort(c.raw)
+		if err != nil {
+			t.Fatalf("trackerHostPort(%q) = %v, want no error", c.raw, err)
+		}
+		if host != c.host || port != c.port {
+			t.Fatalf("trackerHostPort(%q) = %q:%q, want %q:%q", c.raw, host, port, c.host, c.port)
+		}
+	}
+}
+
+// TestDispatchAnnouncesUDP proves a "udp://" tracker with an /announce path is
+// parsed and announced over the UDP path (not the HTTP one).
+func TestDispatchAnnouncesUDP(t *testing.T) {
+	// Given a UDP tracker URL with an /announce path and an in-memory transport
+	// standing in for the tracker.
+	ann := &udpAnnouncer{
+		dial: func(_ context.Context, host string, port int) (udpTransport, error) {
+			if host != "tracker.opentrackr.org" || port != 1337 {
+				t.Errorf("dial host=%q port=%d, want tracker.opentrackr.org:1337", host, port)
+			}
+			return &fakeUDPTransport{}, nil
+		},
+	}
+	// When dispatched through the announcer,
+	// Then the UDP path parses the host/port and returns the peer.
+	peers, err := ann.Announce(context.Background(), torrent.Tracker{URL: "udp://tracker.opentrackr.org:1337/announce", Tier: 0}, AnnounceRequest{Compact: true})
+	if err != nil {
+		t.Fatalf("UDP announce with /announce path: %v", err)
+	}
+	if len(peers) != 1 {
+		t.Fatalf("peers = %d, want 1", len(peers))
+	}
+}
+
 // fakeUDPTransport simulates a BEP-0015 tracker in memory (no sockets).
 type fakeUDPTransport struct{}
 
