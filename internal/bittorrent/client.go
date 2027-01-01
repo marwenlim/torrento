@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -21,7 +22,9 @@ type SourceFactory func(ctx context.Context, req DownloadRequest) (PieceSource, 
 // and finalizes the file(s). Network and file I/O sit behind the source and the
 // allocator so the loop is deterministic to test.
 type Client struct {
-	// Announcer announces to the torrent's trackers (nil ⇒ source-only).
+	// Announcer announces to a torrent's trackers; its trackers are filled in
+	// per torrent (nil ⇒ source-only). It is a template: ForTorrent supplies each
+	// torrent's own trackers.
 	Announcer *TrackerClient
 	// NewSource builds the piece source; injectable for tests.
 	NewSource SourceFactory
@@ -31,6 +34,9 @@ type Client struct {
 	LocalPort int
 	// StallTimeout bounds no-progress time before Failed (FR-018).
 	StallTimeout time.Duration
+	// WebSeedClient is the HTTP client for web-seed fallbacks; nil uses
+	// http.DefaultClient.
+	WebSeedClient *http.Client
 }
 
 // NewClient returns a Client with sensible defaults and the real source factory.
@@ -182,24 +188,24 @@ func missingPieces(have []bool, count int) []int {
 	return missing
 }
 
-// realSource is the production SourceFactory: it announces to the torrent's
-// trackers, dials the returned peers, and returns a pool that serves pieces.
+// realSource is the production SourceFactory: it announces to the torrent's own
+// trackers, dials the returned peers, and returns a pool that serves pieces. If
+// the tracker yields no usable peers, it falls back to a web seed (BEP-0019). A
+// torrent with neither trackers nor a web seed returns ErrNoSource (FR-009).
 func (c *Client) realSource(ctx context.Context, req DownloadRequest) (PieceSource, error) {
-	if c.Announcer == nil {
-		return nil, ErrNoSource
+	// Prefer tracker peers when the torrent has trackers and an announcer is set.
+	if c.Announcer != nil && len(req.Torrent.Trackers) > 0 {
+		tc := c.Announcer.ForTorrent(req.Torrent.Trackers)
+		peers, err := tc.AnnouncePeers(ctx, c.announceRequest(req, EventNone))
+		if err == nil && len(peers) > 0 {
+			pool, perr := c.newPool(ctx, req, peers)
+			if perr == nil {
+				return pool, nil
+			}
+		}
+		// Trackers failed or returned no peers: fall through to a web seed.
 	}
-	peers, err := c.Announcer.AnnouncePeers(ctx, c.announceRequest(req, EventNone))
-	if err != nil {
-		return nil, err
-	}
-	if len(peers) == 0 {
-		return nil, ErrNoSource
-	}
-	pool, err := c.newPool(ctx, req, peers)
-	if err != nil {
-		return nil, err
-	}
-	return pool, nil
+	return newWebSeedSource(req, c.WebSeedClient)
 }
 
 // announceRequest builds the announce request from the download request.

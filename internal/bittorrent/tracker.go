@@ -171,6 +171,22 @@ func NewTrackerClient(trackers []torrent.Tracker, a Announcer) *TrackerClient {
 	}
 }
 
+// ForTorrent returns a copy of this client that announces to the given trackers,
+// reusing the same protocol announcer and backoff configuration. The base client
+// (constructed with no trackers) is a template; each torrent announces to its own
+// trackers via a per-torrent client, so one torrent's tracker list never leaks
+// into another's (FR-010).
+func (tc *TrackerClient) ForTorrent(trackers []torrent.Tracker) *TrackerClient {
+	return &TrackerClient{
+		Trackers:    trackers,
+		Announcer:   tc.Announcer,
+		Initial:     tc.Initial,
+		MaxBackoff:  tc.MaxBackoff,
+		MaxAttempts: tc.MaxAttempts,
+		sleep:       tc.sleep,
+	}
+}
+
 // tiers groups the trackers by their Tier field, ascending, so tier 0 (the
 // single announce) is tried first, then the announce-list tiers in order.
 func (tc *TrackerClient) tiers() [][]torrent.Tracker {
