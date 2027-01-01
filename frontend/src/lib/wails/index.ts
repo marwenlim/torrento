@@ -15,6 +15,8 @@ import {
   SetDownloadFolder,
   GetDownloadFolder,
   ChooseDownloadFolder,
+  GetMaxActiveDownloads,
+  SetMaxActiveDownloads,
 } from "../../../bindings/torrento/app/queueservice.js";
 import type { QueueItem } from "../../../bindings/torrento/internal/domain/queue/models.js";
 
@@ -29,6 +31,8 @@ export {
   SetDownloadFolder,
   GetDownloadFolder,
   ChooseDownloadFolder,
+  GetMaxActiveDownloads,
+  SetMaxActiveDownloads,
 };
 
 export type { QueueItem };

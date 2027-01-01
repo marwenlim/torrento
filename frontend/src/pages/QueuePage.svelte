@@ -15,6 +15,7 @@
   import type { Status } from "../../bindings/torrento/internal/domain/queue/models.js";
   import QueueList from "../components/QueueList.svelte";
   import AddTorrentButton from "../components/AddTorrentButton.svelte";
+  import ConcurrencyControl from "../components/ConcurrencyControl.svelte";
   import ConfirmDeleteDialog from "../components/ConfirmDeleteDialog.svelte";
 
   let items = $state<QueueItem[]>([]);
@@ -150,6 +151,7 @@
     <button class="btn-folder" aria-label="Choose download folder" onclick={onChooseFolder}>
       Choose
     </button>
+    <ConcurrencyControl onToast={showToast} />
   </div>
 
   <main class="content">

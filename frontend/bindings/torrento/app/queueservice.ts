@@ -42,6 +42,13 @@ export function GetDownloadFolder(): $CancellablePromise<string> {
 }
 
 /**
+ * GetMaxActiveDownloads returns the current global cap on simultaneous downloads.
+ */
+export function GetMaxActiveDownloads(): $CancellablePromise<number> {
+    return $Call.ByID(1579222073);
+}
+
+/**
  * List returns all items in the queue.
  */
 export function List(): $CancellablePromise<queue$0.QueueItem[] | null> {
@@ -106,6 +113,14 @@ export function Save(): $CancellablePromise<void> {
  */
 export function SetDownloadFolder(path: string): $CancellablePromise<void> {
     return $Call.ByID(2687399256, path);
+}
+
+/**
+ * SetMaxActiveDownloads raises or lowers the cap at runtime, persists it, and
+ * tells the manager to promote or stop to match. It rejects values < 1 (FR-008).
+ */
+export function SetMaxActiveDownloads(n: number): $CancellablePromise<void> {
+    return $Call.ByID(2499085533, n);
 }
 
 /**

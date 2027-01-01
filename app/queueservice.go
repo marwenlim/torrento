@@ -6,11 +6,15 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 
+	"torrento/internal/bittorrent"
+	"torrento/internal/domain/download"
 	"torrento/internal/domain/queue"
+	"torrento/internal/domain/settings"
 	"torrento/internal/domain/torrentmeta"
 	"torrento/internal/torrent"
 
@@ -26,11 +30,13 @@ type QueueUpdate struct {
 }
 
 // QueueService is the Wails service that exposes the download queue to the
-// frontend. It wraps the pure domain queue, the torrent metadata store, and
-// emits progress events.
+// frontend. It wraps the pure domain queue, the torrent metadata store, the
+// settings store, and the download manager, and emits progress events.
 type QueueService struct {
 	queue       *queue.DownloadQueue
 	metaStore   *torrentmeta.Store
+	settings    *settings.Store
+	manager     *download.Manager
 	downloadDir string
 	eventMgr    *application.EventManager
 	dialogMgr   *application.DialogManager
@@ -46,19 +52,32 @@ func NewQueueService() *QueueService {
 	}
 	q := queue.NewDownloadQueue()
 	metaStore := torrentmeta.NewStore("")
+	settingsStore := settings.NewStore("")
 	// Resolve the on-disk paths per data-model.md / contracts/metadata-file-format.md:
-	// os.UserConfigDir + "torrento/queue.json" and "torrento/metadata.json". On
-	// resolution failure, persistence is disabled (empty path) rather than
-	// crashing startup.
+	// os.UserConfigDir + "torrento/queue.json", "torrento/metadata.json", and
+	// "torrento/settings.json". On resolution failure, persistence is disabled
+	// (empty path) rather than crashing startup.
 	if cfgDir, cfgErr := os.UserConfigDir(); cfgErr == nil {
 		q.SetPath(filepath.Join(cfgDir, "torrento", "queue.json"))
 		metaStore = torrentmeta.NewStore(filepath.Join(cfgDir, "torrento", "metadata.json"))
+		settingsStore = settings.NewStore(filepath.Join(cfgDir, "torrento", "settings.json"))
 	}
-	return &QueueService{
+
+	s := &QueueService{
 		queue:       q,
 		metaStore:   metaStore,
+		settings:    settingsStore,
 		downloadDir: filepath.Join(home, "Downloads"),
 	}
+
+	// Build the download engine and the concurrency scheduler. The manager owns
+	// the global cap (from settings), the waiting queue, and the active set, and
+	// drives the queue's state machine through the QueueService sink.
+	announcer := bittorrent.NewTrackerClient(nil, bittorrent.NewAnnouncer())
+	client := bittorrent.NewClient(announcer, 0)
+	s.manager = download.NewManager(settingsStore.GetMaxActiveDownloads(), client, s.metaFor, s)
+
+	return s
 }
 
 // SetWailsManagers injects the event and dialog managers from the Wails
@@ -142,6 +161,10 @@ func (s *QueueService) AddTorrent() (*queue.QueueItem, error) {
 	// Log the captured metadata for visibility.
 	s.logMetadata(parsed)
 
+	// Auto-launch the download (FR-001): the manager starts the torrent if a slot
+	// is free, or enqueues it; a no-source torrent stays Queued (FR-009).
+	s.manager.Launch(item.ID)
+
 	// Emit update for the newly added item.
 	s.emitUpdate(item)
 	s.saveQuietly()
@@ -188,31 +211,39 @@ func (s *QueueService) infoHashFor(id string) string {
 	return ""
 }
 
-// Pause pauses a downloading item (FR-013).
+// Pause pauses a downloading item (FR-013): it stops the active download and
+// frees its slot, retaining progress on disk for a later resume.
 func (s *QueueService) Pause(id string) error {
 	if err := s.queue.Pause(id); err != nil {
 		return err
 	}
+	// Stop the engine goroutine and free its slot so the others continue.
+	s.manager.Stop(id)
 	s.emitStatus(id, queue.StatusPaused)
 	s.saveQuietly()
 	return nil
 }
 
-// Resume resumes a paused item (FR-013).
+// Resume resumes a paused item (FR-013/FR-021): it re-launches the download, and
+// the engine re-checks the ".part" so valid pieces are not re-downloaded.
 func (s *QueueService) Resume(id string) error {
 	if err := s.queue.Resume(id); err != nil {
 		return err
 	}
+	// Re-launch; the manager re-checks the ".part" and skips valid pieces.
+	s.manager.Launch(id)
 	s.emitStatus(id, queue.StatusDownloading)
 	s.saveQuietly()
 	return nil
 }
 
-// Retry retries a failed item (FR-014).
+// Retry retries a failed item (FR-014): it re-queues and re-launches it.
 func (s *QueueService) Retry(id string) error {
 	if err := s.queue.Retry(id); err != nil {
 		return err
 	}
+	// Re-queue then launch the download.
+	s.manager.Launch(id)
 	s.emitStatus(id, queue.StatusQueued)
 	s.saveQuietly()
 	return nil
@@ -255,7 +286,9 @@ type QueueRemoved struct {
 // The service layer is responsible for stopping any active download before
 // removal (FR-009); the domain layer just removes the item.
 func (s *QueueService) Remove(id string) error {
-	// Capture the info hash before removal so its metadata is deleted too (FR-006).
+	// Stop any active download first, then capture the info hash before removal
+	// so its metadata is deleted too (FR-006).
+	s.manager.Stop(id)
 	infoHash := s.infoHashFor(id)
 	if err := s.queue.Remove(id); err != nil {
 		return err
@@ -283,6 +316,10 @@ func (s *QueueService) RemoveBatch(ids []string) int {
 				break
 			}
 		}
+	}
+	// Stop each affected download and free its slot so the others continue.
+	for _, id := range ids {
+		s.manager.Stop(id)
 	}
 	removed := s.queue.RemoveBatch(ids)
 	if removed > 0 {
@@ -330,4 +367,107 @@ func (s *QueueService) emitRemoved(ids []string) {
 		return
 	}
 	s.eventMgr.Emit("queue:removed", QueueRemoved{IDs: ids})
+}
+
+// --- download.Sink implementation -------------------------------------------
+//
+// The QueueService is the Sink the DownloadManager drives. Each callback maps a
+// download-lifecycle event onto the existing queue state machine and an event,
+// and is tolerant of double transitions (e.g. a resume that is already
+// Downloading), so a paused/removed/finished item never blocks a download.
+
+// Started marks a torrent as downloading (Queued → Downloading, FR-001/FR-002).
+func (s *QueueService) Started(id string) {
+	if err := s.queue.StartDownload(id); err != nil {
+		// Already downloading (e.g. a resume); leave the status as-is.
+		return
+	}
+	s.emitStatus(id, queue.StatusDownloading)
+	s.saveQuietly()
+}
+
+// Progress reports a torrent's progress, converting the 0–100 percent to bytes
+// for the queue and emitting a live update (FR-003/FR-002).
+func (s *QueueService) Progress(id string, percent int) {
+	bytes := s.progressBytes(id, percent)
+	if err := s.queue.UpdateProgress(id, bytes); err != nil {
+		// The item may have been paused or removed; skip.
+		return
+	}
+	s.emitStatus(id, queue.StatusDownloading)
+	s.saveQuietly()
+}
+
+// Finished emits the final status for a completed torrent (FR-002/FR-020). The
+// queue auto-finishes at 100% via UpdateProgress, so this emits the result.
+func (s *QueueService) Finished(id string) {
+	s.emitStatus(id, queue.StatusFinished)
+	s.saveQuietly()
+}
+
+// Failed marks a torrent failed with a human-readable reason (FR-010/FR-017).
+func (s *QueueService) Failed(id string, reason string) {
+	log.Printf("torrento: download %s failed: %s", id, reason)
+	if err := s.queue.SetFailed(id); err != nil {
+		// The item may have been paused or removed; skip.
+		return
+	}
+	s.emitStatus(id, queue.StatusFailed)
+	s.saveQuietly()
+}
+
+// NoSource indicates a torrent could not be launched for lack of a tracker or web
+// seed (FR-009): it is left Queued, a clear non-downloading state (D6).
+func (s *QueueService) NoSource(id string) {
+	log.Printf("torrento: torrent %s has no tracker or web seed; leaving it Queued", id)
+}
+
+// progressBytes converts a 0–100 percent for id into a byte count using the
+// item's total size.
+func (s *QueueService) progressBytes(id string, percent int) int64 {
+	if percent <= 0 {
+		return 0
+	}
+	for _, item := range s.queue.List() {
+		if item.ID == id {
+			return int64(percent) * item.TotalBytes / 100
+		}
+	}
+	return 0
+}
+
+// metaFor resolves a queue item's torrent metadata and target download folder,
+// satisfying download.Meta. It reads the metadata from the store (FR-014).
+func (s *QueueService) metaFor(id string) (*torrent.ParsedTorrent, string, error) {
+	infoHash := s.infoHashFor(id)
+	if infoHash == "" {
+		return nil, "", fmt.Errorf("no metadata for item %s", id)
+	}
+	pt, ok := s.metaStore.Get(infoHash)
+	if !ok {
+		return nil, "", fmt.Errorf("metadata not found for item %s", id)
+	}
+	return pt, s.downloadDir, nil
+}
+
+// --- Cap bindings (FR-008) --------------------------------------------------
+
+// GetMaxActiveDownloads returns the current global cap on simultaneous downloads.
+func (s *QueueService) GetMaxActiveDownloads() int {
+	return s.settings.GetMaxActiveDownloads()
+}
+
+// SetMaxActiveDownloads raises or lowers the cap at runtime, persists it, and
+// tells the manager to promote or stop to match. It rejects values < 1 (FR-008).
+func (s *QueueService) SetMaxActiveDownloads(n int) error {
+	if err := s.settings.SetMaxActiveDownloads(n); err != nil {
+		return err
+	}
+	s.manager.SetCap(n)
+	return nil
+}
+
+// Close stops all active downloads. It is called on graceful shutdown.
+func (s *QueueService) Close() {
+	s.manager.Close()
 }

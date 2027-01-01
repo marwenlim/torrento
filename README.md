@@ -63,6 +63,36 @@ files without re-reading the file. No user action is required and no new UI is s
   field) is rejected as an unsupported version. A tracker-less torrent is still parsed
   and stored, with no trackers recorded.
 
+## Downloading Torrents
+
+When a valid v1 torrent is added, the application **automatically** downloads it: it
+contacts the torrent's tracker(s), connects to peers, retrieves and verifies the pieces
+(SHA-1 against `info.pieces`), assembles the file(s) into the download folder, and drives
+the queue row `Queued → Downloading → Finished` (or `Failed`). No second user action is
+required.
+
+- **Independent and parallel**: each torrent downloads in its own lane (a goroutine); one
+  torrent's start, finish, failure, pause, or removal never stops, blocks, or slows the
+  others.
+- **Configurable concurrency cap**: a global cap bounds how many torrents download at once.
+  The oldest waiting torrent is promoted as each slot frees. The cap is set from a control
+  on the main queue screen and persists across restarts.
+  - **Default**: `5` simultaneous downloads.
+  - **Storage**: `torrento/settings.json` in the same config directory as the queue and
+    metadata (e.g. `~/Library/Application Support/torrento/settings.json` on macOS), using
+    the same atomic write-and-rename and `version` behaviour. A missing/corrupt/mismatched
+    file falls back to the default without crashing.
+- **Resume**: a download writes to a per-torrent `.part` file in the download folder.
+  On pause, retry, or restart the `.part` is re-checked against `info.pieces` and valid
+  pieces are skipped, so nothing already received is re-downloaded. On completion the
+  `.part` is atomically renamed to the final file name(s).
+- **No source to reach**: a torrent with neither a tracker nor a web seed is not launched;
+  it stays `Queued` (a non-downloading state) with a clear indication, and the queue
+  contract is unchanged (no new status or field).
+- **No new dependency**: the download engine is built from the Go standard library
+  (`net`, `net/http`, `crypto/sha1`) and the existing `internal/torrent` bencode codec —
+  consistent with the project's zero-dependency direction.
+
 ## Exploring Wails3 Features
 
 Now that you have your project set up, it's time to explore the features that Wails3 offers:

@@ -32,9 +32,10 @@ func main() {
 		log.Printf("torrento: could not load saved queue: %v", err)
 	}
 
-	// Persist the queue on a terminal signal (Ctrl+C / SIGTERM) before the
-	// process exits (FR-003). Per-change saves already keep the file current
-	// for ungraceful exits; this covers graceful signal-driven exits.
+	// Persist the queue and stop all active downloads on a terminal signal
+	// (Ctrl+C / SIGTERM) before the process exits (FR-003, FR-011). Per-change
+	// saves already keep the file current for ungraceful exits; this covers
+	// graceful signal-driven exits.
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -42,6 +43,7 @@ func main() {
 		if err := qa.Save(); err != nil {
 			log.Printf("torrento: could not save queue on shutdown: %v", err)
 		}
+		qa.Close() // stop active downloads and free their slots
 		os.Exit(0)
 	}()
 
@@ -81,7 +83,9 @@ func main() {
 	if err := wapp.Run(); err != nil {
 		log.Fatal(err)
 	}
-	// Persist on graceful termination (window close / normal exit).
+	// Persist on graceful termination (window close / normal exit) and stop all
+	// active downloads.
+	qa.Close()
 	if err := qa.Save(); err != nil {
 		log.Printf("torrento: could not save queue on exit: %v", err)
 	}

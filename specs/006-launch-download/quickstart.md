@@ -103,7 +103,7 @@ so every main use case is provable with in-memory doubles — fast and flake-fre
   explanation, rest of the queue intact.
 - **SC-006**: when waiting exceeds the cap, the oldest starts as soon as a slot frees.
 
-## Domain-level verification results (to be filled during implementation)
+## Domain-level verification results
 
 The GUI cannot run in a headless environment, so the behaviours the GUI depends on are
 verified at the domain level (the BDD suites above); the GUI run of Scenarios 1–7 is the
@@ -111,10 +111,13 @@ user's manual acceptance step.
 
 | Scenario | Domain-level result |
 |----------|---------------------|
-| 1 auto-start | _to be filled_ — `download/manager_test.go` (Launch) |
-| 2 parallel/independent | _to be filled_ — independence suite |
-| 3 cap + promotion | _to be filled_ — cap + oldest-first suites |
-| 4 finish/verify | _to be filled_ — piece verify + allocator |
-| 5 pause/resume/restart | _to be filled_ — allocator resume (FR-021) |
-| 6 no source | _to be filled_ — no-source suite (FR-009) |
-| 7 isolated failure | _to be filled_ — failure containment |
+| 1 auto-start | PASS — `download/manager_test.go` `TestLaunchAuto` (launch drives Started→Finished with progress) + `bittorrent/client_test.go` `TestClientDownload` (end-to-end fetch/verify/assemble). |
+| 2 parallel/independent | PASS — `TestParallelDownloads` (two active at once) + `TestFailureIsolation` (one failure leaves the other running). |
+| 3 cap + promotion | PASS — `TestCapNotExceeded` (`|active| ≤ cap`, extras wait) + `TestOldestFirstPromotion` (oldest waiting starts on finish) + `TestSetCapAtRuntime` (raise promotes / lower stops). |
+| 4 finish/verify | PASS — `bittorrent/allocator_test.go` `TestAllocateAndAssemble` (`.part` → final file(s)) + `TestPieceVerify` (bad piece rejected). |
+| 5 pause/resume/restart | PASS — `bittorrent/allocator_test.go` `TestResumeFromPart` (re-check skips valid pieces, FR-021). |
+| 6 no source | PASS — `download/manager_test.go` `TestNoSourceStaysQueued` (not launched, reports NoSource, slot freed). |
+| 7 isolated failure | PASS — `TestFailureIsolation` (a failed torrent's slot is freed and the others continue). |
+
+All suites pass under `go test ./internal/... -race`. The GUI run of Scenarios 1–7
+remains the user's manual acceptance step.

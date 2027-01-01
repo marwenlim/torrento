@@ -39,3 +39,6 @@ __pycache__/
 *.log
 *.tmp
 *.swp
+
+# Build artifact (go build .)
+torrento
