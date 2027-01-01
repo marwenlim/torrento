@@ -3,8 +3,8 @@
 
 /**
  * QueueService is the Wails service that exposes the download queue to the
- * frontend. It wraps the pure domain queue, the torrent metadata store, and
- * emits progress events.
+ * frontend. It wraps the pure domain queue, the torrent metadata store, the
+ * settings store, and the download manager, and emits progress events.
  * @module
  */
 
@@ -32,6 +32,28 @@ export function AddTorrent(): $CancellablePromise<queue$0.QueueItem | null> {
  */
 export function ChooseDownloadFolder(): $CancellablePromise<string> {
     return $Call.ByID(1714274321);
+}
+
+/**
+ * Close stops all active downloads. It is called on graceful shutdown.
+ */
+export function Close(): $CancellablePromise<void> {
+    return $Call.ByID(351490896);
+}
+
+/**
+ * Failed marks a torrent failed with a human-readable reason (FR-010/FR-017).
+ */
+export function Failed(id: string, reason: string): $CancellablePromise<void> {
+    return $Call.ByID(2071174497, id, reason);
+}
+
+/**
+ * Finished emits the final status for a completed torrent (FR-002/FR-020). The
+ * queue auto-finishes at 100% via UpdateProgress, so this emits the result.
+ */
+export function Finished(id: string): $CancellablePromise<void> {
+    return $Call.ByID(4187093338, id);
 }
 
 /**
@@ -64,10 +86,27 @@ export function Load(): $CancellablePromise<void> {
 }
 
 /**
- * Pause pauses a downloading item (FR-013).
+ * NoSource indicates a torrent could not be launched for lack of a tracker or web
+ * seed (FR-009): it is left Queued, a clear non-downloading state (D6).
+ */
+export function NoSource(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3068304334, id);
+}
+
+/**
+ * Pause pauses a downloading item (FR-013): it stops the active download and
+ * frees its slot, retaining progress on disk for a later resume.
  */
 export function Pause(id: string): $CancellablePromise<void> {
     return $Call.ByID(2550839686, id);
+}
+
+/**
+ * Progress reports a torrent's progress, converting the 0–100 percent to bytes
+ * for the queue and emitting a live update (FR-003/FR-002).
+ */
+export function Progress(id: string, percent: number): $CancellablePromise<void> {
+    return $Call.ByID(3911857511, id, percent);
 }
 
 /**
@@ -88,14 +127,15 @@ export function RemoveBatch(ids: string[] | null): $CancellablePromise<number> {
 }
 
 /**
- * Resume resumes a paused item (FR-013).
+ * Resume resumes a paused item (FR-013/FR-021): it re-launches the download, and
+ * the engine re-checks the ".part" so valid pieces are not re-downloaded.
  */
 export function Resume(id: string): $CancellablePromise<void> {
     return $Call.ByID(3343704111, id);
 }
 
 /**
- * Retry retries a failed item (FR-014).
+ * Retry retries a failed item (FR-014): it re-queues and re-launches it.
  */
 export function Retry(id: string): $CancellablePromise<void> {
     return $Call.ByID(1032564086, id);
@@ -129,4 +169,11 @@ export function SetMaxActiveDownloads(n: number): $CancellablePromise<void> {
  */
 export function SetWailsManagers(eventMgr: application$0.EventManager | null, dialogMgr: application$0.DialogManager | null): $CancellablePromise<void> {
     return $Call.ByID(3844709382, eventMgr, dialogMgr);
+}
+
+/**
+ * Started marks a torrent as downloading (Queued → Downloading, FR-001/FR-002).
+ */
+export function Started(id: string): $CancellablePromise<void> {
+    return $Call.ByID(4083918657, id);
 }
